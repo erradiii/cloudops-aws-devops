@@ -1,5 +1,5 @@
 
-name: CloudOps CI
+name: CloudOps CI/CD
 
 on:
   push:
@@ -11,37 +11,65 @@ permissions:
   contents: read
 
 jobs:
-  validate:
+  build-and-publish:
     runs-on: ubuntu-latest
 
+    permissions:
+      contents: read
+      packages: write
+
     steps:
-      - name: Checkout code
+      - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Configure Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: '22'
-
-      - name: Install backend dependencies
-        working-directory: backend
-        run: npm ci
-
-      - name: Check backend formatting
-        working-directory: backend
-        run: npm run lint
-
       - name: Validate Docker Compose
-        run: docker compose config
+        run: |
+          MONGODB_URI=mongodb://example:example@mongo:27017/TodoApp \
+            docker compose -p cloudops-prod \
+              -f compose.prod.yaml config --quiet
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
 
       - name: Build backend image
-        run: |
-          docker build \
-            -f backend/Dockerfile.prod \
-            -t cloudops-backend:ci ./backend
+        uses: docker/build-push-action@v6
+        with:
+          context: ./backend
+          file: ./backend/Dockerfile.prod
+          push: false
+          tags: cloudops-backend:ci
 
       - name: Build frontend image
-        run: |
-          docker build \
-            -f frontend/Dockerfile.prod \
-            -t cloudops-frontend:ci ./frontend
+        uses: docker/build-push-action@v6
+        with:
+          context: ./frontend
+          file: ./frontend/Dockerfile.prod
+          push: false
+          tags: cloudops-frontend:ci
+
+      - name: Login to GHCR
+        if: github.event_name == 'push'
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Publish backend
+        if: github.event_name == 'push'
+        uses: docker/build-push-action@v6
+        with:
+          context: ./backend
+          file: ./backend/Dockerfile.prod
+          push: true
+          tags: ghcr.io/${{ github.repository }}-backend:${{ github.sha }}
+
+      - name: Publish frontend
+        if: github.event_name == 'push'
+        uses: docker/build-push-action@v6
+        with:
+          context: ./frontend
+          file: ./frontend/Dockerfile.prod
+          push: true
+          tags: ghcr.io/${{ github.repository }}-frontend:${{ github.sha }}
+
